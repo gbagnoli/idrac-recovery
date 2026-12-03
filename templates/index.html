@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Donbot recovery console</title>
+<style>
+:root { color-scheme: light dark; font: 1rem system-ui; }
+main { max-width: 36rem; margin: 4rem auto; padding: 0 1rem; }
+.actions { display: flex; flex-wrap: wrap; gap: .75rem; align-items: center; }
+button { font: inherit; padding: .5rem .85rem; }
+</style>
+</head>
+<body>
+<main>
+<h1>Donbot recovery console</h1>
+<p>Status: <strong>{{ status.phase.label() }}</strong></p>
+{% if let Some(expiry) = status.expires_at %}
+<p>Expires <time>{{ expiry }}</time></p>
+{% endif %}
+<div class="actions">
+{% if status.phase.can_start() %}
+<form method="post" action="/start">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<button>Start console</button>
+</form>
+{% endif %}
+{% if status.phase.ready() %}
+<a href="{{ console_url }}">Open console</a>
+{% endif %}
+{% if status.phase.can_stop() %}
+<form method="post" action="/stop">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<button>Stop console</button>
+</form>
+{% endif %}
+<a href="/">Refresh status</a>
+</div>
+</main>
+</body>
+</html>

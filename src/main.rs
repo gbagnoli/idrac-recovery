@@ -1,0 +1,184 @@
+mod access;
+mod broker;
+
+use std::{env, error::Error, path::PathBuf, sync::Arc};
+
+use askama::Template;
+use axum::{
+    Form, Router,
+    extract::{DefaultBodyLimit, State},
+    http::{HeaderMap, StatusCode},
+    response::{Html, IntoResponse, Redirect, Response},
+    routing::{get, post},
+};
+use serde::Deserialize;
+
+use access::Access;
+use broker::{Action, Status};
+
+struct App {
+    origin: String,
+    access: Access,
+    console_url: String,
+    socket: PathBuf,
+}
+
+#[derive(Template)]
+#[template(path = "index.html")]
+struct Page<'a> {
+    status: Status,
+    csrf: &'a str,
+    console_url: &'a str,
+}
+
+fn routes(app: Arc<App>) -> Router {
+    Router::new()
+        .route("/", get(index))
+        .route("/start", post(start))
+        .route("/stop", post(stop))
+        .layer(DefaultBodyLimit::max(4096))
+        .with_state(app)
+}
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn Error>> {
+    let origin = https_origin("RECOVERY_ORIGIN")?;
+    let issuer = https_origin("ACCESS_ISSUER")?;
+    let console_url = https_origin("CONSOLE_ORIGIN")?;
+    let app = Arc::new(App {
+        origin,
+        console_url,
+        access: Access::new(
+            issuer,
+            env::var("ACCESS_AUDIENCE")?,
+            env::var("ACCESS_EMAIL")?,
+        )?,
+        socket: env::var_os("RECOVERY_SOCKET")
+            .ok_or("RECOVERY_SOCKET required")?
+            .into(),
+    });
+    let listen = env::var("RECOVERY_LISTEN").unwrap_or_else(|_| "127.0.0.1:8080".into());
+    axum::serve(tokio::net::TcpListener::bind(listen).await?, routes(app)).await?;
+    Ok(())
+}
+
+fn https_origin(name: &str) -> Result<String, Box<dyn Error>> {
+    let value = env::var(name)?;
+    let url = reqwest::Url::parse(&value)?;
+    if url.scheme() != "https" || url.origin().ascii_serialization() != value {
+        return Err(format!("{name} must be an HTTPS origin").into());
+    }
+    Ok(value)
+}
+
+async fn index(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
+    let Some(csrf) = app.access.authorize(&headers).await else {
+        return StatusCode::FORBIDDEN.into_response();
+    };
+    let Ok(status) = broker::request(&app.socket, Action::Status).await else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Console controller unavailable",
+        )
+            .into_response();
+    };
+    match (Page { status, csrf: &csrf, console_url: &app.console_url }).render() {
+        Ok(html) => ([("cache-control", "no-store"), ("content-security-policy", "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; form-action 'self'"), ("referrer-policy", "no-referrer")], Html(html)).into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct Confirmation {
+    csrf: String,
+}
+
+async fn start(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    Form(form): Form<Confirmation>,
+) -> Response {
+    mutate(&app, &headers, form, Action::Start).await
+}
+
+async fn stop(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    Form(form): Form<Confirmation>,
+) -> Response {
+    mutate(&app, &headers, form, Action::Stop).await
+}
+
+async fn mutate(app: &App, headers: &HeaderMap, form: Confirmation, action: Action) -> Response {
+    if headers.get("origin").and_then(|value| value.to_str().ok()) != Some(&app.origin) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let Some(csrf) = app.access.authorize(headers).await else {
+        return StatusCode::FORBIDDEN.into_response();
+    };
+    if csrf != form.csrf {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    match broker::request(&app.socket, action).await {
+        Ok(_) => Redirect::to("/").into_response(),
+        Err(_) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Console controller unavailable",
+        )
+            .into_response(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{body::Body, http::Request};
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn anonymous_requests_cannot_reach_the_controller() {
+        let app = routes(Arc::new(App {
+            origin: "https://recovery.example.net".into(),
+            console_url: "https://console.example.net".into(),
+            access: Access::new(
+                "https://team.example.net".into(),
+                "aud".into(),
+                "operator@example.net".into(),
+            )
+            .unwrap(),
+            socket: "/nonexistent/controller.sock".into(),
+        }));
+        for (method, path) in [("GET", "/"), ("POST", "/start"), ("POST", "/stop")] {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method(method)
+                        .uri(path)
+                        .header("origin", "https://recovery.example.net")
+                        .header("content-type", "application/x-www-form-urlencoded")
+                        .body(Body::from("csrf=forged"))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        }
+    }
+
+    #[test]
+    fn ready_page_escapes_controller_text_and_exposes_stop() {
+        let status = serde_json::from_str(r#"{"phase":"ready","expires_at":"<script>"}"#).unwrap();
+        let html = Page {
+            status,
+            csrf: "token",
+            console_url: "https://console.example.net",
+        }
+        .render()
+        .unwrap();
+        assert!(!html.contains("<script>"));
+        assert!(html.contains("Open console"));
+        assert!(html.contains("Stop console"));
+        assert!(!html.contains("Start console"));
+    }
+}
