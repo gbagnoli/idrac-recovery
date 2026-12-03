@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Build the committed tree and publish it to the explicitly selected registry.
+set -euo pipefail
+
+if [[ $# != 2 || ! $2 =~ ^ghcr\.io/[a-z0-9._-]+/[a-z0-9._-]+$ ]]; then
+    echo "Usage: $0 COMMIT ghcr.io/owner/repository" >&2
+    exit 2
+fi
+
+repo=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
+revision=$(git -C "$repo" rev-parse --verify --end-of-options "$1^{commit}")
+context=$(mktemp -d)
+trap 'rm -rf -- "$context"' EXIT
+
+git -C "$repo" archive "$revision" | tar -xf - -C "$context"
+podman build --label "org.opencontainers.image.revision=$revision" \
+    -f "$context/Containerfile" -t "$2:latest" "$context"
+podman push "$2:latest"

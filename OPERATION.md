@@ -68,3 +68,8 @@ build. Preview a release with `cargo release patch`, then use
 configured remote. Matching `vMAJOR.MINOR.PATCH` tags run validation and publish
 `ghcr.io/<owner>/<repository>:vMAJOR.MINOR.PATCH`. Set up a GitHub remote before
 releasing and use the published tag or digest in the Quadlet.
+
+For a manual development image, authenticate Podman to GHCR and run
+`scripts/publish-latest COMMIT ghcr.io/owner/idrac-recovery`. The script
+builds the selected committed tree, labels it with the resolved commit, and
+pushes only `:latest`. The tagged release workflow publishes versioned images.
