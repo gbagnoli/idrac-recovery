@@ -1,0 +1,17 @@
+[Unit]
+Description=iDRAC recovery control page
+
+[Container]
+Image=ghcr.io/your-org/idrac-recovery:v0.1.0
+PublishPort=127.0.0.1:8080:8080
+EnvironmentFile=%h/.config/idrac-recovery/web.env
+Environment=RECOVERY_SOCKET=/controller/control.sock
+Volume=%t/idrac-recovery:/controller:ro
+ReadOnly=true
+NoNewPrivileges=true
+
+[Service]
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
