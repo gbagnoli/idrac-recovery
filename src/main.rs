@@ -1,7 +1,9 @@
 mod access;
-mod broker;
+mod lifecycle;
+mod provider;
+mod runtime;
 
-use std::{env, error::Error, path::PathBuf, sync::Arc};
+use std::{env, error::Error, sync::Arc};
 
 use askama::Template;
 use axum::{
@@ -14,13 +16,13 @@ use axum::{
 use serde::Deserialize;
 
 use access::Access;
-use broker::{Action, Status};
+use lifecycle::{Lifecycle, Status};
 
 struct App {
     origin: String,
     access: Access,
     console_url: String,
-    socket: PathBuf,
+    lifecycle: Option<Arc<Lifecycle>>,
 }
 
 #[derive(Template)]
@@ -53,9 +55,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
             env::var("ACCESS_AUDIENCE")?,
             env::var("ACCESS_EMAIL")?,
         )?,
-        socket: env::var_os("RECOVERY_SOCKET")
-            .ok_or("RECOVERY_SOCKET required")?
-            .into(),
+        lifecycle: Some(Lifecycle::from_env().await.map_err(std::io::Error::other)?),
     });
     let listen = env::var("RECOVERY_LISTEN").unwrap_or_else(|_| "127.0.0.1:8080".into());
     axum::serve(tokio::net::TcpListener::bind(listen).await?, routes(app)).await?;
@@ -75,13 +75,10 @@ async fn index(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
     let Some(csrf) = app.access.authorize(&headers).await else {
         return StatusCode::FORBIDDEN.into_response();
     };
-    let Ok(status) = broker::request(&app.socket, Action::Status).await else {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            "Console controller unavailable",
-        )
-            .into_response();
+    let Some(lifecycle) = &app.lifecycle else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
+    let status = lifecycle.status();
     match (Page { status, csrf: &csrf, console_url: &app.console_url }).render() {
         Ok(html) => ([("cache-control", "no-store"), ("content-security-policy", "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; form-action 'self'"), ("referrer-policy", "no-referrer")], Html(html)).into_response(),
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
@@ -98,7 +95,7 @@ async fn start(
     headers: HeaderMap,
     Form(form): Form<Confirmation>,
 ) -> Response {
-    mutate(&app, &headers, form, Action::Start).await
+    mutate(&app, &headers, form, true).await
 }
 
 async fn stop(
@@ -106,10 +103,10 @@ async fn stop(
     headers: HeaderMap,
     Form(form): Form<Confirmation>,
 ) -> Response {
-    mutate(&app, &headers, form, Action::Stop).await
+    mutate(&app, &headers, form, false).await
 }
 
-async fn mutate(app: &App, headers: &HeaderMap, form: Confirmation, action: Action) -> Response {
+async fn mutate(app: &App, headers: &HeaderMap, form: Confirmation, start: bool) -> Response {
     if headers.get("origin").and_then(|value| value.to_str().ok()) != Some(&app.origin) {
         return StatusCode::FORBIDDEN.into_response();
     }
@@ -119,13 +116,17 @@ async fn mutate(app: &App, headers: &HeaderMap, form: Confirmation, action: Acti
     if csrf != form.csrf {
         return StatusCode::FORBIDDEN.into_response();
     }
-    match broker::request(&app.socket, action).await {
-        Ok(_) => Redirect::to("/").into_response(),
-        Err(_) => (
-            StatusCode::SERVICE_UNAVAILABLE,
-            "Console controller unavailable",
+    let Some(lifecycle) = &app.lifecycle else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    if lifecycle.submit(start) {
+        Redirect::to("/").into_response()
+    } else {
+        (
+            StatusCode::CONFLICT,
+            "Console state changed. Refresh and retry.",
         )
-            .into_response(),
+            .into_response()
     }
 }
 
@@ -146,7 +147,7 @@ mod tests {
                 "operator@example.net".into(),
             )
             .unwrap(),
-            socket: "/nonexistent/controller.sock".into(),
+            lifecycle: None,
         }));
         for (method, path) in [("GET", "/"), ("POST", "/start"), ("POST", "/stop")] {
             let response = app
@@ -168,7 +169,10 @@ mod tests {
 
     #[test]
     fn ready_page_escapes_controller_text_and_exposes_stop() {
-        let status = serde_json::from_str(r#"{"phase":"ready","expires_at":"<script>"}"#).unwrap();
+        let status = Status {
+            phase: lifecycle::Phase::Ready,
+            expires_at: Some("<script>".into()),
+        };
         let html = Page {
             status,
             csrf: "token",

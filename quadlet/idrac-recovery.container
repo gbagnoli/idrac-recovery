@@ -1,12 +1,20 @@
 [Unit]
 Description=iDRAC recovery control page
+Requires=podman.socket
+After=podman.socket
 
 [Container]
 Image=ghcr.io/your-org/idrac-recovery:v0.1.0
-PublishPort=127.0.0.1:8080:8080
+Network=host
+UserNS=keep-id:uid=65532,gid=65532
 EnvironmentFile=%h/.config/idrac-recovery/web.env
-Environment=RECOVERY_SOCKET=/controller/control.sock
-Volume=%t/idrac-recovery:/controller:ro
+Environment=RECOVERY_LISTEN=127.0.0.1:8080
+Environment=PODMAN_SOCKET=/runtime/podman.sock
+Environment=RECOVERY_STATE_DIR=/state
+Environment=SCALEWAY_TOKEN_FILE=/run/secrets/scaleway-token
+Secret=idrac-recovery-scaleway,type=mount,target=scaleway-token,uid=65532,gid=65532,mode=0400
+Volume=%t/podman/podman.sock:/runtime/podman.sock:ro
+Volume=%h/.local/state/idrac-recovery:/state:Z
 ReadOnly=true
 PodmanArgs=--init
 NoNewPrivileges=true
