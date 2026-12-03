@@ -21,6 +21,7 @@ keys and checks issuer, audience, expiry and operator email. Configure Access to
 require MFA. Keep the port local to the tunnel connector. Mount the broker
 socket's directory into the container, then ensure the container UID can connect
 under Unix permissions and SELinux. The lifecycle broker remains the authority
+For manual Podman runs, use `--init` as the example Quadlet does.
 for authorization to mutate host state, race handling and cleanup.
 
 ## Lifecycle socket

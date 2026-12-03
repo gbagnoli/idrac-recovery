@@ -8,6 +8,7 @@ EnvironmentFile=%h/.config/idrac-recovery/web.env
 Environment=RECOVERY_SOCKET=/controller/control.sock
 Volume=%t/idrac-recovery:/controller:ro
 ReadOnly=true
+PodmanArgs=--init
 NoNewPrivileges=true
 
 [Service]
