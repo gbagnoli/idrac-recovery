@@ -186,6 +186,7 @@ impl Lifecycle {
             return false;
         }
         let owner = Arc::clone(self);
+        eprintln!("Console {} requested", if start { "start" } else { "stop" });
         self.publish(
             if start {
                 Phase::Starting
@@ -229,6 +230,7 @@ impl Lifecycle {
         };
         self.write(&record)?;
         self.provider.start(egress).await?;
+        eprintln!("Scaleway accepted the console start request");
         let started = Instant::now();
         let access = loop {
             if let Some(access) = self.provider.current().await? {
@@ -277,6 +279,7 @@ impl Lifecycle {
             }
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
+        eprintln!("Console is ready");
         self.publish(Phase::Ready, Some(record.deadline));
         Ok(())
     }
@@ -290,7 +293,12 @@ impl Lifecycle {
         let previous = self.status.borrow().0;
         self.publish(Phase::Stopping, None);
         match self.cleanup().await {
-            Ok(()) => self.publish(Phase::Idle, None),
+            Ok(()) => {
+                if previous != Phase::Idle {
+                    eprintln!("Console cleanup complete; state is Idle");
+                }
+                self.publish(Phase::Idle, None);
+            }
             Err(error) => {
                 if previous != Phase::NeedsAttention {
                     eprintln!("Console cleanup pending: {error}");
@@ -337,6 +345,7 @@ impl Lifecycle {
         }
         self.clear_receipt()
             .map_err(|_| "Unable to clear the recovery receipt.")?;
+        eprintln!("Operator reconciliation verified a closed session; state is Idle");
         self.publish(Phase::Idle, None);
         Ok(())
     }

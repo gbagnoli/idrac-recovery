@@ -83,3 +83,11 @@ For an unconfirmed start, close the session in Scaleway first. After at least
 on the recovery page. The controller checks that no session is reported and
 cleans up its own local resources before clearing the receipt. An active session
 or a failed lookup keeps the receipt intact.
+
+The controller checks for expired sessions and retries pending cleanup in the
+background. Select **Refresh status** to update the dashboard. To follow the
+controller's lifecycle events on the host:
+
+```bash
+sudo journalctl -f CONTAINER_NAME=systemd-idrac-recovery
+```
