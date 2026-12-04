@@ -24,6 +24,6 @@ context=$(mktemp -d)
 trap 'rm -rf -- "$context"' EXIT
 
 git -C "$repo" archive "$revision" | tar -xf - -C "$context"
-podman build --label "org.opencontainers.image.revision=$revision" \
+podman build --build-arg "SOURCE_REVISION=$revision" \
     -f "$context/Containerfile" -t "$destination" "$context"
 podman push "$destination"

@@ -33,6 +33,16 @@ struct Page<'a> {
     console_url: &'a str,
 }
 
+impl Page<'_> {
+    fn version(&self) -> &'static str {
+        env!("CARGO_PKG_VERSION")
+    }
+
+    fn revision(&self) -> &'static str {
+        option_env!("IDRAC_SOURCE_REVISION").unwrap_or("unknown")
+    }
+}
+
 fn routes(app: Arc<App>) -> Router {
     Router::new()
         .route("/", get(index))
@@ -209,6 +219,8 @@ mod tests {
         .render()
         .unwrap();
         assert!(!html.contains("<script>"));
+        assert!(html.contains(env!("CARGO_PKG_VERSION")));
+        assert!(html.contains(option_env!("IDRAC_SOURCE_REVISION").unwrap_or("unknown")));
         assert!(html.contains("Open console"));
         assert!(html.contains("Stop console"));
         assert!(!html.contains("Start console"));

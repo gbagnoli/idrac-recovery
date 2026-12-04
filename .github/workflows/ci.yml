@@ -14,4 +14,4 @@ jobs:
       - run: cargo +stable fmt --all -- --check
       - run: cargo +stable clippy --locked --all-targets -- -D warnings
       - run: cargo +stable test --locked
-      - run: docker build -f Containerfile -t idrac-recovery:ci .
+      - run: docker build --build-arg "SOURCE_REVISION=$(git rev-parse HEAD)" -f Containerfile -t idrac-recovery:ci .
