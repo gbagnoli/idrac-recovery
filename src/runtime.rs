@@ -40,15 +40,21 @@ fn name(id: &str, suffix: &str) -> String {
 
 impl Runtime {
     pub fn new(socket: PathBuf, image: String, port: u16) -> Result<Self> {
-        let (repository, digest) = image
-            .split_once("@sha256:")
-            .ok_or("console image must be pinned by digest")?;
-        if repository.is_empty()
-            || digest.len() != 64
-            || !digest.bytes().all(|byte| byte.is_ascii_hexdigit())
-            || port == 0
-        {
-            return Err("invalid console image or port".into());
+        let versioned = if let Some((repository, digest)) = image.split_once("@sha256:") {
+            !repository.is_empty()
+                && digest.len() == 64
+                && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
+        } else {
+            image.rsplit('/').next().is_some_and(|component| {
+                component.split_once(':').is_some_and(|(name, tag)| {
+                    !name.is_empty() && !tag.is_empty() && !tag.contains(':')
+                })
+            })
+        };
+        if !versioned || port == 0 {
+            return Err(
+                "console image must have an explicit tag or SHA-256 digest and a valid port".into(),
+            );
         }
         Ok(Self {
             client: Client::builder()
@@ -172,6 +178,24 @@ impl Runtime {
 mod tests {
     use super::*;
     use ring::rand::{SecureRandom, SystemRandom};
+
+    #[test]
+    fn accepts_explicit_tags_and_existing_digests() {
+        for image in [
+            "docker.io/domistyle/idrac6:latest".to_string(),
+            format!("docker.io/domistyle/idrac6@sha256:{}", "a".repeat(64)),
+        ] {
+            assert!(Runtime::new("/tmp/fixture.sock".into(), image, 5800).is_ok());
+        }
+        assert!(
+            Runtime::new(
+                "/tmp/fixture.sock".into(),
+                "localhost:5000/idrac6".into(),
+                5800
+            )
+            .is_err()
+        );
+    }
 
     #[tokio::test]
     #[ignore = "requires a disposable Podman socket, a pre-pulled running fixture image, and a free port"]
