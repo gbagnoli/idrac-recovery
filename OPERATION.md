@@ -91,3 +91,9 @@ controller's lifecycle events on the host:
 ```bash
 sudo journalctl -f CONTAINER_NAME=systemd-idrac-recovery
 ```
+
+For this single-operator deployment, a still-pending Start can pick up ready
+access on the configured Scaleway server even if it appeared after the initial
+wait or the controller restarted. It checks the BMC endpoint and the original
+public egress IP before launching a console. An existing session with no
+pending Start still requires manual handling.

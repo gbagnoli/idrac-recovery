@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{Mutex, watch};
 
 use crate::{
-    provider::{Provider, Result},
+    provider::{Access, Provider, Result},
     runtime::Runtime,
 };
 
@@ -152,7 +152,7 @@ impl Lifecycle {
                             owner.recover_locked().await;
                         }
                     }
-                    Phase::NeedsAttention => owner.recover_locked().await,
+                    Phase::NeedsAttention => owner.resume_or_cleanup().await,
                     _ => {}
                 }
             }
@@ -222,7 +222,7 @@ impl Lifecycle {
         SystemRandom::new()
             .fill(&mut bytes)
             .map_err(|_| "session randomness unavailable")?;
-        let mut record = Receipt {
+        let record = Receipt {
             target: self.provider.target().into(),
             id: bytes.iter().map(|byte| format!("{byte:02x}")).collect(),
             bmc_identity: None,
@@ -255,10 +255,14 @@ impl Lifecycle {
             }
             tokio::time::sleep(Duration::from_secs(2)).await;
         };
+        self.launch_console(record, access).await
+    }
+
+    async fn launch_console(&self, mut record: Receipt, access: Access) -> Result<()> {
+        let host = self.provider.verify_console(&access)?;
         eprintln!("Scaleway BMC access is ready");
         record.bmc_identity = Some(access.identity()?);
         self.write(&record)?;
-        let host = self.provider.verify_console(&access)?;
         self.runtime
             .start(
                 &record.id,
@@ -297,6 +301,30 @@ impl Lifecycle {
 
     async fn recover(&self) {
         let _guard = self.operation.lock().await;
+        self.resume_or_cleanup().await;
+    }
+
+    async fn resume_or_cleanup(&self) {
+        if let Ok(Some(record)) = self.read()
+            && record.bmc_identity.is_none()
+            && record.deadline > now()
+            && let Ok(Some(access)) = self.provider.current().await
+        {
+            if access.status == "creating" || access.status == "deleting" {
+                self.publish(Phase::NeedsAttention, None);
+                return;
+            }
+            if access.status == "created"
+                && matches!(self.provider.egress().await, Ok(ip) if ip == record.egress)
+            {
+                self.publish(Phase::Starting, None);
+                if let Err(error) = self.launch_console(record, access).await {
+                    eprintln!("Late console session could not be resumed: {error}");
+                    self.recover_locked().await;
+                }
+                return;
+            }
+        }
         self.recover_locked().await;
     }
 
@@ -594,6 +622,13 @@ mod tests {
         assert!(owner.read().unwrap().is_none());
         assert!(owner.status().phase.can_start());
         assert_eq!(fixture.deletes.load(SeqCst), 1);
+
+        // An open session discovered after an uncertain start can be resumed.
+        owner.write(&pending).unwrap();
+        fixture.bmc.store(1, SeqCst);
+        owner.resume_or_cleanup().await;
+        assert_eq!(fixture.deletes.load(SeqCst), 2);
+        assert!(owner.read().unwrap().is_none());
 
         provider_task.abort();
         runtime_task.abort();
