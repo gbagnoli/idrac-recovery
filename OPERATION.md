@@ -72,9 +72,11 @@ configured remote. Matching `vMAJOR.MINOR.PATCH` tags run validation and publish
 releasing and use the published tag or digest in the Quadlet.
 
 For a manual development image, authenticate Podman to GHCR and run
-`scripts/publish-latest COMMIT ghcr.io/owner/idrac-recovery`. The script
-builds the selected committed tree, labels it with the resolved commit, and
-pushes only `:latest`. The tagged release workflow publishes versioned images.
+`scripts/publish-latest ghcr.io/owner/idrac-recovery` to build the current
+checkout's latest commit. Pass a commit before the image name to build a
+different revision. The script requires a clean working tree, labels the image
+with the resolved commit, and pushes only `:latest`. The tagged release
+workflow publishes versioned images.
 
 For an unconfirmed start, close the session in Scaleway first. After at least
 90 seconds from the original start, select **I closed the session in Scaleway**
