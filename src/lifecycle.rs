@@ -19,7 +19,8 @@ use crate::{
 };
 
 const LIFETIME: Duration = Duration::from_secs(30 * 60);
-const START_SETTLE: Duration = Duration::from_secs(90);
+const START_SETTLE: Duration = Duration::from_secs(5 * 60);
+const RECONCILE_GRACE: Duration = Duration::from_secs(90);
 const CONSOLE_IMAGE: &str = "docker.io/domistyle/idrac6:latest";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -232,19 +233,29 @@ impl Lifecycle {
         self.provider.start(egress).await?;
         eprintln!("Scaleway accepted the console start request");
         let started = Instant::now();
+        let mut last_state = "";
         let access = loop {
-            if let Some(access) = self.provider.current().await? {
-                match access.status.as_str() {
+            let state = match self.provider.current().await? {
+                Some(access) => match access.status.as_str() {
                     "created" => break access,
-                    "creating" => {}
+                    "creating" => "creating",
                     _ => return Err("Scaleway returned an unexpected BMC status".into()),
-                }
+                },
+                None => "not visible yet",
+            };
+            if state != last_state {
+                eprintln!("Waiting for Scaleway BMC access: {state}");
+                last_state = state;
             }
             if started.elapsed() > START_SETTLE {
-                return Err("Scaleway BMC readiness timed out".into());
+                return Err(format!(
+                    "Scaleway BMC readiness timed out after five minutes ({state})"
+                )
+                .into());
             }
             tokio::time::sleep(Duration::from_secs(2)).await;
         };
+        eprintln!("Scaleway BMC access is ready");
         record.bmc_identity = Some(access.identity()?);
         self.write(&record)?;
         let host = self.provider.verify_console(&access)?;
@@ -324,7 +335,8 @@ impl Lifecycle {
             return Err("A known session must finish normal cleanup.".into());
         }
         // A missing session can be transient while the original Start is still settling.
-        let earliest = record.deadline.saturating_sub(LIFETIME.as_secs()) + START_SETTLE.as_secs();
+        let earliest =
+            record.deadline.saturating_sub(LIFETIME.as_secs()) + RECONCILE_GRACE.as_secs();
         if now() < earliest {
             return Err("The original start is still settling. Retry after 90 seconds.".into());
         }
@@ -573,7 +585,7 @@ mod tests {
         owner.publish(Phase::NeedsAttention, None);
         assert!(owner.reconcile_closed().await.is_err());
         let mut pending = owner.read().unwrap().unwrap();
-        pending.deadline -= START_SETTLE.as_secs() + 1;
+        pending.deadline -= RECONCILE_GRACE.as_secs() + 1;
         owner.write(&pending).unwrap();
         assert!(owner.reconcile_closed().await.is_err());
         assert_eq!(fixture.deletes.load(SeqCst), 1);
