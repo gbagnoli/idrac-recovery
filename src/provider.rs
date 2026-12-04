@@ -17,13 +17,20 @@ pub struct Provider {
 #[derive(Deserialize)]
 pub struct Access {
     pub status: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "pending_string")]
     pub url: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "pending_string")]
     pub login: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "pending_string")]
     pub password: String,
     pub expires_at: Option<String>,
+}
+
+// Scaleway can return null credential fields while the BMC is being created.
+fn pending_string<'de, D: serde::Deserializer<'de>>(
+    value: D,
+) -> std::result::Result<String, D::Error> {
+    Ok(Option::<String>::deserialize(value)?.unwrap_or_default())
 }
 
 impl Access {
@@ -78,7 +85,13 @@ impl Provider {
             return Ok(None);
         }
         require_success(response.status())?;
-        Ok(Some(response.json().await?))
+        Ok(Some(response.json().await.map_err(|error| {
+            if error.is_decode() {
+                "Scaleway BMC GET returned an invalid response schema".into()
+            } else {
+                Box::new(error) as Box<dyn std::error::Error + Send + Sync>
+            }
+        })?))
     }
 
     pub async fn start(&self, ip: Ipv4Addr) -> Result<()> {
@@ -146,5 +159,24 @@ impl Provider {
     pub fn use_fixture(&mut self, origin: &str) {
         self.endpoint = format!("{origin}/bmc");
         self.egress_url = format!("{origin}/ip");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pending_bmc_credentials_can_be_null_but_cannot_prove_ownership() {
+        let access: Access = serde_json::from_value(json!({
+            "status": "creating",
+            "url": null,
+            "login": null,
+            "password": null,
+            "expires_at": null
+        }))
+        .unwrap();
+        assert_eq!(access.status, "creating");
+        assert!(access.identity().is_err());
     }
 }
