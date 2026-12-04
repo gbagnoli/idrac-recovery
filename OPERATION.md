@@ -75,3 +75,9 @@ For a manual development image, authenticate Podman to GHCR and run
 `scripts/publish-latest COMMIT ghcr.io/owner/idrac-recovery`. The script
 builds the selected committed tree, labels it with the resolved commit, and
 pushes only `:latest`. The tagged release workflow publishes versioned images.
+
+For an unconfirmed start, close the session in Scaleway first. After at least
+90 seconds from the original start, select **I closed the session in Scaleway**
+on the recovery page. The controller checks that no session is reported and
+cleans up its own local resources before clearing the receipt. An active session
+or a failed lookup keeps the receipt intact.

@@ -38,6 +38,7 @@ fn routes(app: Arc<App>) -> Router {
         .route("/", get(index))
         .route("/start", post(start))
         .route("/stop", post(stop))
+        .route("/reconcile", post(reconcile))
         .layer(DefaultBodyLimit::max(4096))
         .with_state(app)
 }
@@ -97,7 +98,7 @@ async fn start(
     headers: HeaderMap,
     Form(form): Form<Confirmation>,
 ) -> Response {
-    mutate(&app, &headers, form, true).await
+    mutate(&app, &headers, form, Action::Start).await
 }
 
 async fn stop(
@@ -105,10 +106,24 @@ async fn stop(
     headers: HeaderMap,
     Form(form): Form<Confirmation>,
 ) -> Response {
-    mutate(&app, &headers, form, false).await
+    mutate(&app, &headers, form, Action::Stop).await
 }
 
-async fn mutate(app: &App, headers: &HeaderMap, form: Confirmation, start: bool) -> Response {
+async fn reconcile(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    Form(form): Form<Confirmation>,
+) -> Response {
+    mutate(&app, &headers, form, Action::Reconcile).await
+}
+
+enum Action {
+    Start,
+    Stop,
+    Reconcile,
+}
+
+async fn mutate(app: &App, headers: &HeaderMap, form: Confirmation, action: Action) -> Response {
     if headers.get("origin").and_then(|value| value.to_str().ok()) != Some(&app.origin) {
         return StatusCode::FORBIDDEN.into_response();
     }
@@ -121,7 +136,13 @@ async fn mutate(app: &App, headers: &HeaderMap, form: Confirmation, start: bool)
     let Some(lifecycle) = &app.lifecycle else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
-    if lifecycle.submit(start) {
+    if matches!(action, Action::Reconcile) {
+        return match lifecycle.reconcile_closed().await {
+            Ok(()) => Redirect::to("/").into_response(),
+            Err(error) => (StatusCode::CONFLICT, error.to_string()).into_response(),
+        };
+    }
+    if lifecycle.submit(matches!(action, Action::Start)) {
         Redirect::to("/").into_response()
     } else {
         (
@@ -151,7 +172,12 @@ mod tests {
             .unwrap(),
             lifecycle: None,
         }));
-        for (method, path) in [("GET", "/"), ("POST", "/start"), ("POST", "/stop")] {
+        for (method, path) in [
+            ("GET", "/"),
+            ("POST", "/start"),
+            ("POST", "/stop"),
+            ("POST", "/reconcile"),
+        ] {
             let response = app
                 .clone()
                 .oneshot(

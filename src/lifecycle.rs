@@ -19,6 +19,7 @@ use crate::{
 };
 
 const LIFETIME: Duration = Duration::from_secs(30 * 60);
+const START_SETTLE: Duration = Duration::from_secs(90);
 const CONSOLE_IMAGE: &str = "docker.io/domistyle/idrac6:latest";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -46,6 +47,9 @@ impl Phase {
     }
     pub fn can_stop(&self) -> bool {
         *self == Self::Ready
+    }
+    pub fn can_reconcile(&self) -> bool {
+        *self == Self::NeedsAttention
     }
     pub fn ready(&self) -> bool {
         *self == Self::Ready
@@ -234,7 +238,7 @@ impl Lifecycle {
                     _ => return Err("Scaleway returned an unexpected BMC status".into()),
                 }
             }
-            if started.elapsed() > Duration::from_secs(90) {
+            if started.elapsed() > START_SETTLE {
                 return Err("Scaleway BMC readiness timed out".into());
             }
             tokio::time::sleep(Duration::from_secs(2)).await;
@@ -296,6 +300,47 @@ impl Lifecycle {
         }
     }
 
+    pub async fn reconcile_closed(&self) -> Result<()> {
+        let _guard = self
+            .operation
+            .try_lock()
+            .map_err(|_| "Console operation in progress. Retry shortly.")?;
+        if !self.status().phase.can_reconcile() {
+            return Err("The console is no longer waiting for reconciliation.".into());
+        }
+        let record = self
+            .read()
+            .map_err(|_| "Unable to validate the recovery receipt.")?
+            .ok_or("The receipt is already cleared. Refresh the dashboard.")?;
+        if record.bmc_identity.is_some() {
+            return Err("A known session must finish normal cleanup.".into());
+        }
+        // A missing session can be transient while the original Start is still settling.
+        let earliest = record.deadline.saturating_sub(LIFETIME.as_secs()) + START_SETTLE.as_secs();
+        if now() < earliest {
+            return Err("The original start is still settling. Retry after 90 seconds.".into());
+        }
+        self.runtime
+            .stop(&record.id)
+            .await
+            .map_err(|_| "Unable to verify local console cleanup.")?;
+        if self
+            .provider
+            .current()
+            .await
+            .map_err(|_| "Unable to verify Scaleway session state.")?
+            .is_some()
+        {
+            return Err(
+                "Scaleway still reports a session. Close it in Scaleway before retrying.".into(),
+            );
+        }
+        self.clear_receipt()
+            .map_err(|_| "Unable to clear the recovery receipt.")?;
+        self.publish(Phase::Idle, None);
+        Ok(())
+    }
+
     async fn cleanup(&self) -> Result<()> {
         let Some(record) = self.read()? else {
             return Ok(());
@@ -316,6 +361,10 @@ impl Lifecycle {
         if record.bmc_identity.is_none() && record.deadline > now() {
             return Err("unconfirmed Scaleway start; waiting before clearing the receipt".into());
         }
+        self.clear_receipt()
+    }
+
+    fn clear_receipt(&self) -> Result<()> {
         fs::remove_file(self.directory.join("session.json"))?;
         File::open(&self.directory)?.sync_all()?;
         Ok(())
@@ -511,6 +560,19 @@ mod tests {
         assert!(owner.cleanup().await.is_err());
         assert_eq!(fixture.deletes.load(SeqCst), 1);
         assert_eq!(fixture.bmc.load(SeqCst), 1);
+
+        owner.publish(Phase::NeedsAttention, None);
+        assert!(owner.reconcile_closed().await.is_err());
+        let mut pending = owner.read().unwrap().unwrap();
+        pending.deadline -= START_SETTLE.as_secs() + 1;
+        owner.write(&pending).unwrap();
+        assert!(owner.reconcile_closed().await.is_err());
+        assert_eq!(fixture.deletes.load(SeqCst), 1);
+        fixture.bmc.store(0, SeqCst);
+        owner.reconcile_closed().await.unwrap();
+        assert!(owner.read().unwrap().is_none());
+        assert!(owner.status().phase.can_start());
+        assert_eq!(fixture.deletes.load(SeqCst), 1);
 
         provider_task.abort();
         runtime_task.abort();

@@ -34,6 +34,12 @@ button { font: inherit; padding: .5rem .85rem; }
 <button>Stop console</button>
 </form>
 {% endif %}
+{% if status.phase.can_reconcile() %}
+<form method="post" action="/reconcile">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<button>I closed the session in Scaleway</button>
+</form>
+{% endif %}
 <a href="/">Refresh status</a>
 </div>
 </main>
