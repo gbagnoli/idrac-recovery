@@ -79,8 +79,10 @@ async fn index(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
     let status = lifecycle.status();
+    // no-referrer makes browser form POSTs send Origin: null. Keep the
+    // real origin for same-site submissions and omit cross-origin referrers.
     match (Page { status, csrf: &csrf, console_url: &app.console_url }).render() {
-        Ok(html) => ([("cache-control", "no-store"), ("content-security-policy", "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; form-action 'self'"), ("referrer-policy", "no-referrer")], Html(html)).into_response(),
+        Ok(html) => ([("cache-control", "no-store"), ("content-security-policy", "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; form-action 'self'"), ("referrer-policy", "same-origin")], Html(html)).into_response(),
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
