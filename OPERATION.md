@@ -30,11 +30,13 @@ Cloudflare route and live KVM acceptance are separate deployment steps.
 | `SCALEWAY_SERVER_ID` | Numeric Dedibox server ID |
 | `SCALEWAY_TOKEN_FILE` | File containing the scoped Scaleway API token |
 | `BMC_IPV4` | Expected HTTPS BMC IPv4, used to validate the provider response |
-| `CONSOLE_IMAGE` | Explicit iDRAC image tag such as `docker.io/domistyle/idrac6:latest`, pulled into the service account's Podman store. Existing SHA-256 references also work. |
 | `CONSOLE_PORT` | Host loopback port for the iDRAC browser, defaults to 5800 |
 | `PODMAN_SOCKET` | Dedicated rootless Podman Unix socket |
 | `RECOVERY_STATE_DIR` | Private persistent directory for the lock and session receipt |
 | `RECOVERY_LISTEN` | Control page bind address, loopback in the example |
+
+Pull the built-in console image, `docker.io/domistyle/idrac6:latest`, into the
+service account’s Podman store.
 
 Create the private state directory and provision the named Podman secret from
 the encrypted credential delivery path before activating the Quadlet. Enable

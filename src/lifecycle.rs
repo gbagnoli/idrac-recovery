@@ -19,6 +19,7 @@ use crate::{
 };
 
 const LIFETIME: Duration = Duration::from_secs(30 * 60);
+const CONSOLE_IMAGE: &str = "docker.io/domistyle/idrac6:latest";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Phase {
@@ -101,7 +102,7 @@ impl Lifecycle {
             .parse()?;
         let runtime = Runtime::new(
             env::var("PODMAN_SOCKET")?.into(),
-            env::var("CONSOLE_IMAGE")?,
+            CONSOLE_IMAGE.into(),
             port,
         )?;
         runtime.require_rootless().await?;
