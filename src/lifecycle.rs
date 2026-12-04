@@ -230,6 +230,7 @@ impl Lifecycle {
             egress,
         };
         self.write(&record)?;
+        eprintln!("Requesting Scaleway BMC access for public IPv4 {egress}");
         self.provider.start(egress).await?;
         eprintln!("Scaleway accepted the console start request");
         let started = Instant::now();
