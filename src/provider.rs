@@ -69,6 +69,10 @@ impl Provider {
         })
     }
 
+    pub fn host(&self) -> Ipv4Addr {
+        self.host
+    }
+
     pub fn target(&self) -> &str {
         &self.endpoint
     }

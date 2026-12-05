@@ -4,7 +4,7 @@ use reqwest::{Client, Method, StatusCode};
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::provider::{Access, Result};
+use crate::provider::Result;
 
 pub struct Runtime {
     client: Client,
@@ -110,14 +110,14 @@ impl Runtime {
     pub async fn start(
         &self,
         session: &str,
-        access: &Access,
+        (login, password): (&str, &str),
         host: Ipv4Addr,
         timeout: u64,
     ) -> Result<()> {
-        for (suffix, value) in [("-user", &access.login), ("-password", &access.password)] {
+        for (suffix, value) in [("-user", login), ("-password", password)] {
             self.request(Method::POST, "secrets/create")
                 .query(&[("name", name(session, suffix))])
-                .body(value.clone())
+                .body(value.to_owned())
                 .send()
                 .await?
                 .error_for_status()?;
@@ -210,15 +210,13 @@ mod tests {
         let mut bytes = [0; 16];
         SystemRandom::new().fill(&mut bytes).unwrap();
         let session: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
-        let access = Access {
-            status: "created".into(),
-            url: "https://192.0.2.10".into(),
-            login: "fixture-user".into(),
-            password: "fixture-password".into(),
-            expires_at: None,
-        };
         let started = runtime
-            .start(&session, &access, "192.0.2.10".parse().unwrap(), 10)
+            .start(
+                &session,
+                ("fixture-user", "fixture-password"),
+                "192.0.2.10".parse().unwrap(),
+                10,
+            )
             .await;
         let running = runtime.running(&session).await;
         let inspect = runtime

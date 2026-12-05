@@ -16,7 +16,7 @@ use axum::{
 use serde::Deserialize;
 
 use access::Access;
-use lifecycle::{Lifecycle, Status};
+use lifecycle::{ConsoleAction, Lifecycle, Status};
 
 struct App {
     origin: String,
@@ -31,6 +31,7 @@ struct Page<'a> {
     status: Status,
     csrf: &'a str,
     console_url: &'a str,
+    bmc_host: std::net::Ipv4Addr,
 }
 
 impl Page<'_> {
@@ -47,6 +48,7 @@ fn routes(app: Arc<App>) -> Router {
     Router::new()
         .route("/", get(index))
         .route("/start", post(start))
+        .route("/manual", post(manual))
         .route("/stop", post(stop))
         .route("/reconcile", post(reconcile))
         .layer(DefaultBodyLimit::max(4096))
@@ -92,7 +94,7 @@ async fn index(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
     let status = lifecycle.status();
     // no-referrer makes browser form POSTs send Origin: null. Keep the
     // real origin for same-site submissions and omit cross-origin referrers.
-    match (Page { status, csrf: &csrf, console_url: &app.console_url }).render() {
+    match (Page { status, csrf: &csrf, console_url: &app.console_url, bmc_host: lifecycle.bmc_host() }).render() {
         Ok(html) => ([("cache-control", "no-store"), ("content-security-policy", "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; form-action 'self'"), ("referrer-policy", "same-origin")], Html(html)).into_response(),
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
@@ -108,7 +110,7 @@ async fn start(
     headers: HeaderMap,
     Form(form): Form<Confirmation>,
 ) -> Response {
-    mutate(&app, &headers, form, Action::Start).await
+    mutate(&app, &headers, form, Action::Console(ConsoleAction::Start)).await
 }
 
 async fn stop(
@@ -116,7 +118,7 @@ async fn stop(
     headers: HeaderMap,
     Form(form): Form<Confirmation>,
 ) -> Response {
-    mutate(&app, &headers, form, Action::Stop).await
+    mutate(&app, &headers, form, Action::Console(ConsoleAction::Stop)).await
 }
 
 async fn reconcile(
@@ -127,9 +129,32 @@ async fn reconcile(
     mutate(&app, &headers, form, Action::Reconcile).await
 }
 
+#[derive(Deserialize)]
+struct ManualForm {
+    csrf: String,
+    username: String,
+    password: String,
+}
+
+async fn manual(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    Form(form): Form<ManualForm>,
+) -> Response {
+    mutate(
+        &app,
+        &headers,
+        Confirmation { csrf: form.csrf },
+        Action::Console(ConsoleAction::Manual {
+            username: form.username,
+            password: form.password,
+        }),
+    )
+    .await
+}
+
 enum Action {
-    Start,
-    Stop,
+    Console(ConsoleAction),
     Reconcile,
 }
 
@@ -146,13 +171,24 @@ async fn mutate(app: &App, headers: &HeaderMap, form: Confirmation, action: Acti
     let Some(lifecycle) = &app.lifecycle else {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     };
-    if matches!(action, Action::Reconcile) {
+    let Action::Console(action) = action else {
         return match lifecycle.reconcile_closed().await {
             Ok(()) => Redirect::to("/").into_response(),
             Err(error) => (StatusCode::CONFLICT, error.to_string()).into_response(),
         };
+    };
+    if let ConsoleAction::Manual { username, password } = &action
+        && [username, password]
+            .iter()
+            .any(|value| value.is_empty() || value.contains('\0'))
+    {
+        return (
+            StatusCode::BAD_REQUEST,
+            "Enter the temporary iDRAC username and password.",
+        )
+            .into_response();
     }
-    if lifecycle.submit(matches!(action, Action::Start)) {
+    if lifecycle.submit(action) {
         Redirect::to("/").into_response()
     } else {
         (
@@ -186,6 +222,7 @@ mod tests {
             ("GET", "/"),
             ("POST", "/start"),
             ("POST", "/stop"),
+            ("POST", "/manual"),
             ("POST", "/reconcile"),
         ] {
             let response = app
@@ -196,7 +233,7 @@ mod tests {
                         .uri(path)
                         .header("origin", "https://recovery.example.net")
                         .header("content-type", "application/x-www-form-urlencoded")
-                        .body(Body::from("csrf=forged"))
+                        .body(Body::from("csrf=forged&username=fixture&password=fixture"))
                         .unwrap(),
                 )
                 .await
@@ -215,6 +252,7 @@ mod tests {
             status,
             csrf: "token",
             console_url: "https://console.example.net",
+            bmc_host: "192.0.2.10".parse().unwrap(),
         }
         .render()
         .unwrap();

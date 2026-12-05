@@ -24,6 +24,17 @@ button { font: inherit; padding: .5rem .85rem; }
 <input type="hidden" name="csrf" value="{{ csrf }}">
 <button>Start console</button>
 </form>
+<details>
+<summary>Connect manually</summary>
+<p>Open access in Scaleway first. Stop console closes the local viewer. Close iDRAC access in Scaleway separately.</p>
+<form method="post" action="/manual" autocomplete="off">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<p>iDRAC address <code>{{ bmc_host }}</code></p>
+<p><label>Temporary username <input name="username" required></label></p>
+<p><label>Temporary password <input type="password" name="password" autocomplete="new-password" required></label></p>
+<button>Connect</button>
+</form>
+</details>
 {% endif %}
 {% if status.phase.ready() %}
 <a href="{{ console_url }}">Open console</a>

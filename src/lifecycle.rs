@@ -70,6 +70,14 @@ struct Receipt {
     bmc_identity: Option<String>,
     deadline: u64,
     egress: Ipv4Addr,
+    #[serde(default)]
+    manual: bool,
+}
+
+pub enum ConsoleAction {
+    Start,
+    Manual { username: String, password: String },
+    Stop,
 }
 
 pub struct Lifecycle {
@@ -141,6 +149,7 @@ impl Lifecycle {
                         let expired = record.deadline <= now()
                             || !matches!(owner.runtime.running(&record.id).await, Ok(true));
                         let changed = if egress_check.elapsed() >= Duration::from_secs(60)
+                            && !record.manual
                             && !expired
                         {
                             egress_check = Instant::now();
@@ -178,7 +187,12 @@ impl Lifecycle {
         self.status.send_replace((phase, deadline));
     }
 
-    pub fn submit(self: &Arc<Self>, start: bool) -> bool {
+    pub fn bmc_host(&self) -> Ipv4Addr {
+        self.provider.host()
+    }
+
+    pub fn submit(self: &Arc<Self>, action: ConsoleAction) -> bool {
+        let start = !matches!(action, ConsoleAction::Stop);
         let Ok(guard) = Arc::clone(&self.operation).try_lock_owned() else {
             return false;
         };
@@ -198,12 +212,19 @@ impl Lifecycle {
         );
         tokio::spawn(async move {
             let _guard = guard;
-            if start {
-                if let Err(error) = owner.start().await {
-                    eprintln!("Console start failed: {error}");
-                    owner.recover_locked().await;
+            let result = match action {
+                ConsoleAction::Start => owner.start().await,
+                ConsoleAction::Manual { username, password } => {
+                    eprintln!("Manual console connection requested");
+                    owner.start_manual(&username, &password).await
                 }
-            } else {
+                ConsoleAction::Stop => {
+                    owner.recover_locked().await;
+                    return;
+                }
+            };
+            if let Err(error) = result {
+                eprintln!("Console start failed: {error}");
                 owner.recover_locked().await;
             }
         });
@@ -218,18 +239,7 @@ impl Lifecycle {
             return Err("Scaleway already has a BMC session".into());
         }
         let egress = self.provider.egress().await?;
-        let mut bytes = [0; 16];
-        SystemRandom::new()
-            .fill(&mut bytes)
-            .map_err(|_| "session randomness unavailable")?;
-        let record = Receipt {
-            target: self.provider.target().into(),
-            id: bytes.iter().map(|byte| format!("{byte:02x}")).collect(),
-            bmc_identity: None,
-            deadline: now() + LIFETIME.as_secs(),
-            egress,
-        };
-        self.write(&record)?;
+        let record = self.begin(egress, false)?;
         eprintln!("Requesting Scaleway BMC access for public IPv4 {egress}");
         self.provider.start(egress).await?;
         eprintln!("Scaleway accepted the console start request");
@@ -259,15 +269,51 @@ impl Lifecycle {
         self.launch_console(record, access).await
     }
 
+    fn begin(&self, egress: Ipv4Addr, manual: bool) -> Result<Receipt> {
+        let mut bytes = [0; 16];
+        SystemRandom::new()
+            .fill(&mut bytes)
+            .map_err(|_| "session randomness unavailable")?;
+        let record = Receipt {
+            target: self.provider.target().into(),
+            id: bytes.iter().map(|byte| format!("{byte:02x}")).collect(),
+            bmc_identity: None,
+            deadline: now() + LIFETIME.as_secs(),
+            egress,
+            manual,
+        };
+        self.write(&record)?;
+        Ok(record)
+    }
+
+    async fn start_manual(&self, username: &str, password: &str) -> Result<()> {
+        if self.read()?.is_some() {
+            return Err("unresolved prior session".into());
+        }
+        let record = self.begin(Ipv4Addr::UNSPECIFIED, true)?;
+        self.start_runtime(&record, self.bmc_host(), (username, password))
+            .await
+    }
+
     async fn launch_console(&self, mut record: Receipt, access: Access) -> Result<()> {
         let host = self.provider.verify_console(&access)?;
         eprintln!("Scaleway BMC access is ready");
         record.bmc_identity = Some(access.identity()?);
         self.write(&record)?;
+        self.start_runtime(&record, host, (&access.login, &access.password))
+            .await
+    }
+
+    async fn start_runtime(
+        &self,
+        record: &Receipt,
+        host: Ipv4Addr,
+        credentials: (&str, &str),
+    ) -> Result<()> {
         self.runtime
             .start(
                 &record.id,
-                &access,
+                credentials,
                 host,
                 record.deadline.saturating_sub(now()).max(1),
             )
@@ -307,6 +353,7 @@ impl Lifecycle {
 
     async fn resume_or_cleanup(&self) {
         if let Ok(Some(record)) = self.read()
+            && !record.manual
             && record.bmc_identity.is_none()
             && record.deadline > now()
             && let Ok(Some(access)) = self.provider.current().await
@@ -360,7 +407,7 @@ impl Lifecycle {
             .read()
             .map_err(|_| "Unable to validate the recovery receipt.")?
             .ok_or("The receipt is already cleared. Refresh the dashboard.")?;
-        if record.bmc_identity.is_some() {
+        if record.manual || record.bmc_identity.is_some() {
             return Err("A known session must finish normal cleanup.".into());
         }
         // A missing session can be transient while the original Start is still settling.
@@ -396,6 +443,9 @@ impl Lifecycle {
             return Ok(());
         };
         self.runtime.stop(&record.id).await?;
+        if record.manual {
+            return self.clear_receipt();
+        }
         if let Some(access) = self.provider.current().await? {
             if record.bmc_identity.as_deref() != Some(&access.identity()?) {
                 return Err("BMC session ownership is ambiguous; reconcile in Scaleway".into());
@@ -596,6 +646,7 @@ mod tests {
             bmc_identity: Some("different".into()),
             deadline: now() + 1800,
             egress: "8.8.8.8".parse().unwrap(),
+            manual: false,
         };
         owner.write(&record).unwrap();
         assert!(owner.cleanup().await.is_err());
@@ -630,6 +681,23 @@ mod tests {
         owner.resume_or_cleanup().await;
         assert_eq!(fixture.deletes.load(SeqCst), 2);
         assert!(owner.read().unwrap().is_none());
+
+        // A manually opened provider session survives local console cleanup.
+        fixture.bmc.store(3, SeqCst);
+        assert!(
+            owner
+                .start_manual("operator", "manual-fixture")
+                .await
+                .is_err()
+        );
+        let manual = owner.read().unwrap().unwrap();
+        assert!(manual.manual);
+        let receipt = fs::read_to_string(dir.join("session.json")).unwrap();
+        assert!(!receipt.contains("manual-fixture"));
+        owner.resume_or_cleanup().await;
+        assert!(owner.read().unwrap().is_none());
+        assert_eq!(fixture.bmc.load(SeqCst), 3);
+        assert_eq!(fixture.deletes.load(SeqCst), 2);
 
         provider_task.abort();
         runtime_task.abort();

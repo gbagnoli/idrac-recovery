@@ -97,3 +97,10 @@ access on the configured Scaleway server even if it appeared after the initial
 wait or the controller restarted. It checks the BMC endpoint and the original
 public egress IP before launching a console. An existing session with no
 pending Start still requires manual handling.
+
+For a manually opened iDRAC session, allowlist Clamps' public IPv4 in Scaleway
+and wait until access is ready. In the recovery dashboard choose **Connect
+manually** and enter the temporary username and password. The destination is
+the configured BMC address. **Stop console** and expiry remove the local
+viewer and its Podman secrets. Close the provider session separately in
+Scaleway.
