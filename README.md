@@ -1,5 +1,11 @@
 # iDRAC Recovery
 
+For recovery directly from a Linux laptop or desktop with rootless Podman,
+use [`scripts/recover-local`](scripts/recover-local). It prompts for the
+Scaleway token from KeePassX, allowlists your public IPv4, and starts the
+viewer locally without Skillet or the control web app. See
+[local recovery](OPERATION.md#local-recovery-bluefinbazzite).
+
 A browser control page on Clamps for opening a temporary Donbot iDRAC session
 through Scaleway Dedibox. The control page remains available while Donbot is
 down. Cloudflare Access provides browser authentication.

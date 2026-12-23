@@ -1,0 +1,226 @@
+#!/usr/bin/env python3
+"""Terminal-only Dedibox recovery using the host's rootless Podman."""
+
+import argparse
+import fcntl
+import getpass
+import ipaddress
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+
+
+def podman(*args, data=None):
+    return subprocess.check_output(
+        ["podman", *args], input=data, stderr=subprocess.DEVNULL
+    ).decode().strip()
+
+
+class Recovery:
+    def __init__(self, args, token, receipt):
+        self.args, self.token, self.receipt = args, token, receipt
+        self.endpoint = (
+            "https://api.scaleway.com/dedibox/v1/zones/"
+            f"{args.zone}/servers/{args.server}/bmc-access"
+        )
+        self.http = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        # Never forward the API token across a redirect.
+        class NoRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, *args, **kwargs):
+                return None
+        self.http.add_handler(NoRedirect())
+
+    def api(self, method="GET", body=None):
+        request = urllib.request.Request(
+            self.endpoint,
+            data=json.dumps(body).encode() if body is not None else None,
+            headers={"X-Auth-Token": self.token, "Content-Type": "application/json"},
+            method=method,
+        )
+        try:
+            with self.http.open(request, timeout=10) as response:
+                raw = response.read()
+                return json.loads(raw) if raw else None
+        except urllib.error.HTTPError as error:
+            if error.code == 404 and method in ("GET", "DELETE"):
+                return None
+            raise RuntimeError(f"Scaleway {method}: HTTP {error.code}") from None
+
+    def egress(self):
+        with self.http.open("https://api.ipify.org", timeout=10) as response:
+            ip = ipaddress.IPv4Address(response.read(128).decode().strip())
+        if not ip.is_global:
+            raise RuntimeError("Egress lookup did not return a public IPv4")
+        return str(ip)
+
+    def save(self, state):
+        temporary = self.receipt.with_suffix(".tmp")
+        with temporary.open("w") as stream:
+            json.dump(state, stream)
+            stream.flush()
+            os.fsync(stream.fileno())
+        temporary.replace(self.receipt)
+        directory = os.open(self.receipt.parent, os.O_DIRECTORY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+
+    @staticmethod
+    def identity(access):
+        values = [access.get(key) for key in ("url", "login", "expires_at")]
+        return values if all(values) else None
+
+    def cleanup(self, state):
+        name = state["name"]
+        # These random names are durably recorded before creating local resources.
+        podman("rm", "--force", "--ignore", name)
+        for suffix in ("user", "password"):
+            secret = f"{name}-{suffix}"
+            if subprocess.run(["podman", "secret", "exists", secret]).returncode == 0:
+                podman("secret", "rm", secret)
+        current = self.api()
+        if current is not None:
+            if not state.get("identity") or self.identity(current) != state["identity"]:
+                raise RuntimeError(
+                    "Cannot prove ownership of the current Scaleway session. "
+                    "Inspect/close it in Scaleway, then rerun --cleanup."
+                )
+            self.api("DELETE")
+            for _ in range(30):
+                if self.api() is None:
+                    break
+                time.sleep(2)
+            else:
+                raise RuntimeError("Scaleway deletion still pending; rerun --cleanup")
+        elif not state.get("identity"):
+            raise RuntimeError(
+                "Start outcome is unknown. Inspect/close the session in Scaleway. "
+                "Once resolved, remove the receipt manually: " + str(self.receipt)
+            )
+        self.receipt.unlink()
+        print("Local console removed and Scaleway access closed.")
+
+    def run(self):
+        if self.receipt.exists():
+            if not self.args.cleanup:
+                raise RuntimeError("A recovery receipt exists; run again with --cleanup")
+            self.cleanup(json.loads(self.receipt.read_text()))
+            return
+        if self.args.cleanup:
+            print("No local recovery receipt.")
+            return
+        if self.api() is not None:
+            raise RuntimeError("Scaleway already has a BMC session; close it first")
+        podman("pull", "docker.io/domistyle/idrac6:latest")
+        ip = self.egress()
+        state = {"name": "idrac-local-" + uuid.uuid4().hex, "identity": None}
+        self.save(state)
+        try:
+            print(f"Opening Scaleway access for {ip}; waiting for credentials…", flush=True)
+            self.api("POST", {"ip": ip})
+            deadline = time.monotonic() + 180
+            while time.monotonic() < deadline:
+                access = self.api()
+                if access and self.identity(access):
+                    state["identity"] = self.identity(access)
+                    self.save(state)
+                    if access.get("status") == "created":
+                        break
+                time.sleep(3)
+            else:
+                raise RuntimeError("Timed out waiting for BMC access")
+            url = urllib.parse.urlsplit(access["url"])
+            if (url.scheme != "https" or url.hostname != self.args.bmc
+                    or url.port not in (None, 443) or url.username or url.password
+                    or not access.get("password")):
+                raise RuntimeError("Unexpected BMC endpoint or missing credential")
+            if self.egress() != ip:
+                raise RuntimeError("Public IPv4 changed during startup")
+            name = state["name"]
+            for suffix, value in (("user", access["login"]), ("password", access["password"])):
+                podman("secret", "create", f"{name}-{suffix}", "-", data=value.encode())
+            podman(
+                "run", "--detach", "--name", name,
+                "--timeout", str(self.args.minutes * 60), "--stop-timeout", "2",
+                "--log-driver", "none", "--image-volume", "tmpfs", "--http-proxy=false",
+                "--publish", f"127.0.0.1:{self.args.port}:5800",
+                "--env", f"IDRAC_HOST={self.args.bmc}",
+                "--secret", f"{name}-user,type=env,target=IDRAC_USER",
+                "--secret", f"{name}-password,type=env,target=IDRAC_PASSWORD",
+                "docker.io/domistyle/idrac6:latest",
+            )
+            print(f"Open http://127.0.0.1:{self.args.port} (viewer startup may take a minute).")
+            print("Keep this terminal open. Ctrl-C closes the session.", flush=True)
+            deadline = time.monotonic() + self.args.minutes * 60
+            while time.monotonic() < deadline:
+                time.sleep(min(15, max(0, deadline - time.monotonic())))
+                if podman("inspect", "--format", "{{.State.Running}}", name) != "true":
+                    break
+                if self.egress() != ip:
+                    raise RuntimeError("Public IPv4 changed; closing access")
+                current = self.api()
+                if not current or self.identity(current) != state["identity"]:
+                    raise RuntimeError("Scaleway session ended or changed")
+        finally:
+            # Finish cleanup even if another Ctrl-C arrives.
+            signal.signal(signal.SIGINT, signal.SIG_IGN)
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
+            self.cleanup(state)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--zone", default=os.getenv("SCALEWAY_ZONE"), choices=("fr-par-1", "fr-par-2", "nl-ams-1"))
+    parser.add_argument("--server", default=os.getenv("SCALEWAY_SERVER_ID"), type=int)
+    parser.add_argument("--bmc", default=os.getenv("BMC_IPV4"), help="Expected BMC IPv4")
+    parser.add_argument("--port", default=5800, type=int)
+    parser.add_argument("--minutes", default=30, type=int)
+    parser.add_argument("--cleanup", action="store_true", help="Retry cleanup from the saved receipt")
+    args = parser.parse_args()
+    if not args.zone or not args.server or args.server < 1 or not args.bmc:
+        parser.error("--zone, --server and --bmc (or their environment variables) are required")
+    args.bmc = str(ipaddress.IPv4Address(args.bmc))
+    if not 1024 <= args.port <= 65535 or not 1 <= args.minutes <= 60:
+        parser.error("port must be 1024–65535 and minutes must be 1–60")
+    if os.geteuid() == 0 or podman("info", "--format", "{{.Host.Security.Rootless}}") != "true":
+        parser.error("Run as your normal user with rootless Podman")
+    os.umask(0o077)
+    directory = Path(os.getenv("XDG_STATE_HOME", str(Path.home() / ".local/state"))) / "idrac-recovery-local"
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    key = f"{args.zone}-{args.server}"
+    with (directory / f"{key}.lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        token_file = os.getenv("SCALEWAY_TOKEN_FILE")
+        token = Path(token_file).read_text().strip() if token_file else getpass.getpass("Scaleway API token (paste from KeePassX): ").strip()
+        if not token:
+            parser.error("An API token is required")
+        Recovery(args, token, directory / f"{key}.json").run()
+
+
+def interrupted(signum, frame):
+    raise KeyboardInterrupt
+
+
+if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, interrupted)
+    try:
+        main()
+    except KeyboardInterrupt:
+        print("Session interrupted.", file=sys.stderr)
+        sys.exit(130)
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+        # Do not print upstream bodies or subprocess arguments containing credentials.
+        print(f"Recovery failed ({type(error).__name__}): " + (
+            str(error) if isinstance(error, RuntimeError) else "check connectivity, configuration and Podman."
+        ), file=sys.stderr)
+        print("If a receipt remains, rerun with --cleanup. See OPERATION.md.", file=sys.stderr)
+        sys.exit(1)

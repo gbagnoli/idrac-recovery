@@ -1,0 +1,92 @@
+import importlib.machinery
+import importlib.util
+from pathlib import Path
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+
+loader = importlib.machinery.SourceFileLoader(
+    "recover_local", str(Path(__file__).resolve().parents[1] / "scripts/recover-local")
+)
+spec = importlib.util.spec_from_loader(loader.name, loader)
+local = importlib.util.module_from_spec(spec)
+loader.exec_module(local)
+
+
+class RecoveryTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.receipt = Path(self.tmp.name) / "session.json"
+        self.recovery = local.Recovery(
+            SimpleNamespace(zone="fr-par-1", server=123, cleanup=False),
+            "test-token", self.receipt,
+        )
+        self.access = {"url": "https://192.0.2.1", "login": "user", "expires_at": "later"}
+        self.state = {"name": "idrac-local-test", "identity": local.Recovery.identity(self.access)}
+        self.recovery.save(self.state)
+
+    @patch.object(local.subprocess, "run", return_value=SimpleNamespace(returncode=1))
+    @patch.object(local, "podman")
+    def test_cleanup_deletes_matching_session_and_waits_for_absence(self, podman, run):
+        self.recovery.api = Mock(side_effect=[self.access, None, None])
+        self.recovery.cleanup(self.state)
+        self.assertEqual(self.recovery.api.call_args_list[1].args, ("DELETE",))
+        self.assertFalse(self.receipt.exists())
+        podman.assert_called_once_with("rm", "--force", "--ignore", "idrac-local-test")
+
+    @patch.object(local.subprocess, "run", return_value=SimpleNamespace(returncode=1))
+    @patch.object(local, "podman")
+    def test_cleanup_keeps_receipt_and_does_not_delete_other_session(self, podman, run):
+        self.recovery.api = Mock(return_value={**self.access, "login": "someone-else"})
+        with self.assertRaisesRegex(RuntimeError, "Cannot prove ownership"):
+            self.recovery.cleanup(self.state)
+        self.recovery.api.assert_called_once_with()
+        self.assertTrue(self.receipt.exists())
+
+    @patch.object(local.subprocess, "run", return_value=SimpleNamespace(returncode=1))
+    @patch.object(local, "podman")
+    def test_unknown_post_outcome_requires_manual_reconciliation(self, podman, run):
+        self.recovery.api = Mock(return_value=None)
+        with self.assertRaisesRegex(RuntimeError, "Start outcome is unknown"):
+            self.recovery.cleanup({**self.state, "identity": None})
+        self.assertTrue(self.receipt.exists())
+
+    def test_refuses_to_start_with_existing_receipt(self):
+        self.recovery.api = Mock()
+        with self.assertRaisesRegex(RuntimeError, "receipt exists"):
+            self.recovery.run()
+        self.recovery.api.assert_not_called()
+
+    def test_pending_credentials_cannot_prove_ownership(self):
+        self.assertIsNone(local.Recovery.identity({"url": None, "login": None}))
+
+    @patch.object(local.signal, "signal")
+    @patch.object(local.time, "sleep")
+    @patch.object(local, "podman")
+    def test_start_passes_credentials_on_stdin_and_cleans_up_on_viewer_exit(self, podman, sleep, signal):
+        self.receipt.unlink()
+        self.recovery.args.bmc = "192.0.2.1"
+        self.recovery.args.minutes = 30
+        self.recovery.args.port = 5800
+        access = {**self.access, "status": "created", "password": "temporary-password"}
+        self.recovery.api = Mock(side_effect=[None, None, access])
+        self.recovery.egress = Mock(return_value="8.8.8.8")
+        self.recovery.cleanup = Mock()
+        podman.return_value = "false"
+        self.recovery.run()
+        calls = podman.call_args_list
+        secret_calls = [call for call in calls if call.args[:2] == ("secret", "create")]
+        self.assertEqual([call.kwargs["data"] for call in secret_calls], [b"user", b"temporary-password"])
+        self.assertNotIn("temporary-password", str([call.args for call in calls]))
+        run = next(call for call in calls if call.args[0] == "run")
+        self.assertIn("127.0.0.1:5800:5800", run.args)
+        self.assertIn("--timeout", run.args)
+        self.recovery.cleanup.assert_called_once()
+        self.assertEqual(self.recovery.cleanup.call_args.args[0]["identity"], self.state["identity"])
+
+
+if __name__ == "__main__":
+    unittest.main()

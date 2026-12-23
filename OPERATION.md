@@ -1,5 +1,57 @@
 # Control app operation
 
+## Local recovery (Bluefin/Bazzite)
+
+Run this checkout's script on the host as your regular user. It needs Python 3
+and rootless Podman; no Rust build, Skillet, Podman socket service, Cloudflare,
+or host package installation is needed when those commands are already present.
+
+```bash
+./scripts/recover-local --zone fr-par-1 --server 12345 --bmc 203.0.113.10
+```
+
+Replace the example with your Dedibox zone, numeric server ID, and expected
+iDRAC IPv4 (the same `SCALEWAY_ZONE`, `SCALEWAY_SERVER_ID`, and `BMC_IPV4` values
+used by the hosted deployment). Those environment variables can also supply
+the arguments. Paste the existing Scaleway API token from KeePassX at the
+hidden prompt. Use the Scaleway secret/API token, not Cloudflare credentials
+or a temporary iDRAC password. Alternatively set `SCALEWAY_TOKEN_FILE` to an
+existing private file containing the token. Do not put tokens in command arguments.
+
+The script pulls `docker.io/domistyle/idrac6:latest`, discovers your public IPv4,
+requests access, waits up to three minutes for temporary credentials, verifies
+the returned BMC address, and starts a viewer using Podman secrets. Open
+`http://127.0.0.1:5800` when prompted. This is the container's iDRAC viewer;
+there is no recovery control web UI. The viewer may take a minute to initialize.
+Only loopback port 5800 is published. Use `--port 5801` if needed and
+`--minutes 45` to change the default 30-minute session (maximum 60).
+
+Keep the terminal open. Ctrl-C, SIGTERM, expiry, viewer exit, or a failed/changed
+public IP check triggers container and secret removal and provider cleanup.
+Podman also limits the container lifetime if the script dies. Credentials
+are accessible to your local user through Podman during the session.
+No privileged container, host mounts, or SELinux changes are required.
+
+After a crash, reboot, or failed cleanup, rerun with the same server and
+`--cleanup` (and provide the token again). Receipts live under
+`${XDG_STATE_HOME:-$HOME/.local/state}/idrac-recovery-local/` and contain session
+identity but no password or API token. The script refuses new starts while a
+receipt exists, and refuses to delete a provider session with a different or
+unknown identity. If the initial API call had an unknown outcome, inspect and
+close the session in Scaleway, allow any pending creation to settle, and follow
+the script's instruction to remove that server's receipt manually. A laptop
+power loss cannot trigger immediate provider cleanup; use `--cleanup` after
+restarting or close access through Scaleway.
+
+Run only one recovery controller for the server at a time, including on the
+other computer and the hosted deployment. Local locks cannot coordinate
+different machines. Scaleway deletion has no conditional session-ID check.
+
+The flow follows the [Dedibox BMC API commands](https://www.scaleway.com/en/developers/cli/dedibox)
+and [Scaleway's iDRAC6 container instructions](https://www.scaleway.com/en/docs/dedibox-kvm-over-ip/how-to/dell-idrac6/).
+
+## Hosted control app
+
 The web daemon also owns the Scaleway and Podman lifecycle. Run the example
 [Quadlet](quadlet/idrac-recovery.container) under a **dedicated rootless service
 account** with its own Podman storage and no unrelated workloads, SSH keys, or
