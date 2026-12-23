@@ -31,9 +31,10 @@ def vault_settings(args):
     if args.manual:
         return {}
     if not database.is_file():
-        if args.database:
-            raise RuntimeError("KeePassXC database is missing or unreadable")
-        return {}
+        raise RuntimeError(
+            f"KeePassXC database not found: {database}. "
+            "Use --database PATH or --manual for manual credentials."
+        )
     fields = ("Password", "SCALEWAY_ZONE", "SCALEWAY_SERVER_ID", "BMC_IPV4")
     command = [args.keepassxc_cli, "show", "--quiet", "--show-protected"]
     for field in fields:

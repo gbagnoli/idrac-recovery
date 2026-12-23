@@ -17,8 +17,8 @@ Use `--database /path/to/vault.kdbx`, `--key-file /path/to/key`, or
 can select a host wrapper for a packaged CLI. Arguments and environment
 variables override target fields from the vault; `SCALEWAY_TOKEN_FILE`
 overrides its token. `--manual` skips vault discovery and uses the original
-token prompt. If the default vault does not exist, manual configuration is
-required. A discovered vault that fails to unlock produces an error.
+token prompt. If the default vault does not exist, the error reports its expected path;
+link your vault there, use `--database PATH`, or select `--manual`. A discovered vault that fails to unlock produces an error.
 
 Run this checkout's script on the host as your regular user. It needs uv
 and rootless Podman; uv manages Python automatically through the script's
