@@ -85,7 +85,8 @@ class RecoveryTests(unittest.TestCase):
     @patch.object(local.signal, "signal")
     @patch.object(local.time, "sleep")
     @patch.object(local, "podman")
-    def test_start_passes_credentials_on_stdin_and_cleans_up_on_viewer_exit(self, podman, sleep, signal):
+    @patch.object(local.subprocess, "run")
+    def test_start_passes_credentials_on_stdin_and_cleans_up_on_viewer_exit(self, subprocess_run, podman, sleep, signal):
         self.receipt.unlink()
         self.recovery.args.bmc = "192.0.2.1"
         self.recovery.args.minutes = 30
