@@ -20,9 +20,14 @@ overrides its token. `--manual` skips vault discovery and uses the original
 token prompt. If the default vault does not exist, manual configuration is
 required. A discovered vault that fails to unlock produces an error.
 
-Run this checkout's script on the host as your regular user. It needs Python 3
-and rootless Podman; no Rust build, Skillet, Podman socket service, Cloudflare,
+Run this checkout's script on the host as your regular user. It needs uv
+and rootless Podman; uv manages Python automatically through the script's
+inline metadata. No pip, virtual environment setup, Rust build, Skillet, Podman socket service, Cloudflare,
 or host package installation is needed when those commands are already present.
+
+The executable uses the [uv script runner](https://docs.astral.sh/uv/guides/scripts/).
+The first run may download Python. Run tests with
+`uv run --no-project --python 3.12 python -m unittest discover -s tests -v`.
 
 ```bash
 ./scripts/recover-local --zone fr-par-1 --server 12345 --bmc 203.0.113.10
