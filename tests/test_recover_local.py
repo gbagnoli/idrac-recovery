@@ -16,6 +16,25 @@ loader.exec_module(local)
 
 
 class RecoveryTests(unittest.TestCase):
+    @patch.object(local.getpass, "getpass", return_value="vault-password")
+    @patch.object(local.subprocess, "run")
+    def test_vault_reads_only_selected_fields_with_password_on_stdin(self, run, prompt):
+        run.return_value = SimpleNamespace(returncode=0, stdout="token\nfr-par-1\n123\n192.0.2.1\n")
+        with tempfile.NamedTemporaryFile() as database:
+            args = SimpleNamespace(database=Path(database.name), manual=False,
+                                   keepassxc_cli="keepassxc-cli", key_file=None,
+                                   entry="skillet/environments/prod/hosts/clamps/idrac-recovery")
+            settings = local.vault_settings(args)
+        self.assertEqual(settings["Password"], "token")
+        self.assertEqual(run.call_args.kwargs["input"], "vault-password\n")
+        self.assertNotIn("vault-password", run.call_args.args[0])
+        self.assertEqual(run.call_args.args[0].count("--attributes"), 4)
+
+    def test_explicit_target_overrides_vault(self):
+        args = SimpleNamespace(zone="nl-ams-1", server=456, bmc="192.0.2.2")
+        local.configure(args, {"SCALEWAY_ZONE": "fr-par-1", "SCALEWAY_SERVER_ID": "123", "BMC_IPV4": "192.0.2.1"})
+        self.assertEqual((args.zone, args.server, args.bmc), ("nl-ams-1", 456, "192.0.2.2"))
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)

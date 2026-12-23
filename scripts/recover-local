@@ -18,6 +18,52 @@ import urllib.request
 import uuid
 
 
+def vault_settings(args):
+    """Read only the recovery entry, keeping CLI output and the password in memory."""
+    database = args.database or (
+        Path(os.getenv("XDG_DATA_HOME", str(Path.home() / ".local/share")))
+        / "skillet/secrets.kdbx"
+    )
+    if args.manual:
+        return {}
+    if not database.is_file():
+        if args.database:
+            raise RuntimeError("KeePassXC database is missing or unreadable")
+        return {}
+    fields = ("Password", "SCALEWAY_ZONE", "SCALEWAY_SERVER_ID", "BMC_IPV4")
+    command = [args.keepassxc_cli, "show", "--quiet", "--show-protected"]
+    for field in fields:
+        command.extend(["--attributes", field])
+    if args.key_file:
+        command.extend(["--key-file", str(args.key_file.expanduser())])
+    command.extend([str(database.expanduser().resolve()), args.entry])
+    password = getpass.getpass("KeePassXC database password: ")
+    result = subprocess.run(
+        command, input=password + "\n", text=True,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60,
+    )
+    del password
+    if result.returncode:
+        raise RuntimeError(
+            "KeePassXC read failed. Check the CLI, database password/key file, "
+            "entry path, and the four required fields."
+        )
+    values = result.stdout.splitlines()
+    if len(values) != len(fields) or any(not value.strip() for value in values):
+        raise RuntimeError("KeePassXC recovery fields must be nonempty single-line values")
+    return dict(zip(fields, (value.strip() for value in values)))
+
+
+def configure(args, settings):
+    # Explicit command-line/environment values override the vault's defaults.
+    args.zone = args.zone or settings.get("SCALEWAY_ZONE")
+    args.server = args.server or int(settings.get("SCALEWAY_SERVER_ID", "0"))
+    args.bmc = args.bmc or settings.get("BMC_IPV4")
+    if args.zone not in ("fr-par-1", "fr-par-2", "nl-ams-1") or args.server < 1 or not args.bmc:
+        raise RuntimeError("Supply zone, server and BMC via the KeePassXC entry, arguments or environment")
+    args.bmc = str(ipaddress.IPv4Address(args.bmc))
+
+
 def podman(*args, data=None):
     return subprocess.check_output(
         ["podman", *args], input=data, stderr=subprocess.DEVNULL
@@ -185,14 +231,20 @@ def main():
     parser.add_argument("--port", default=5800, type=int)
     parser.add_argument("--minutes", default=30, type=int)
     parser.add_argument("--cleanup", action="store_true", help="Retry cleanup from the saved receipt")
+    parser.add_argument("--database", type=lambda value: Path(value).expanduser(), help="KeePassXC database (default: Skillet's XDG data vault)")
+    parser.add_argument("--entry", default="skillet/environments/prod/hosts/clamps/idrac-recovery", help="KeePassXC recovery entry path")
+    parser.add_argument("--key-file", type=Path, help="Optional KeePassXC database key file")
+    parser.add_argument("--keepassxc-cli", default="keepassxc-cli", help="KeePassXC CLI executable or wrapper path")
+    parser.add_argument("--manual", action="store_true", help="Skip the vault and prompt for the API token")
     args = parser.parse_args()
-    if not args.zone or not args.server or args.server < 1 or not args.bmc:
-        parser.error("--zone, --server and --bmc (or their environment variables) are required")
-    args.bmc = str(ipaddress.IPv4Address(args.bmc))
+    if args.manual and (args.database or args.key_file):
+        parser.error("--manual cannot be combined with --database or --key-file")
     if not 1024 <= args.port <= 65535 or not 1 <= args.minutes <= 60:
         parser.error("port must be 1024–65535 and minutes must be 1–60")
     if os.geteuid() == 0 or podman("info", "--format", "{{.Host.Security.Rootless}}") != "true":
         parser.error("Run as your normal user with rootless Podman")
+    settings = vault_settings(args)
+    configure(args, settings)
     os.umask(0o077)
     directory = Path(os.getenv("XDG_STATE_HOME", str(Path.home() / ".local/state"))) / "idrac-recovery-local"
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -200,7 +252,9 @@ def main():
     with (directory / f"{key}.lock").open("w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         token_file = os.getenv("SCALEWAY_TOKEN_FILE")
-        token = Path(token_file).read_text().strip() if token_file else getpass.getpass("Scaleway API token (paste from KeePassX): ").strip()
+        token = Path(token_file).read_text().strip() if token_file else settings.get("Password")
+        if token is None:
+            token = getpass.getpass("Scaleway API token (paste from KeePassX): ").strip()
         if not token:
             parser.error("An API token is required")
         Recovery(args, token, directory / f"{key}.json").run()

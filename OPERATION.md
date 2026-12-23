@@ -2,6 +2,24 @@
 
 ## Local recovery (Bluefin/Bazzite)
 
+With `keepassxc-cli` available, simply run `./scripts/recover-local`. It reads
+`${XDG_DATA_HOME:-$HOME/.local/share}/skillet/secrets.kdbx`, prompting once for
+the database password. The default entry is
+`skillet/environments/prod/hosts/clamps/idrac-recovery`: `Password` supplies
+the API token, and custom fields `SCALEWAY_ZONE`, `SCALEWAY_SERVER_ID`, and
+`BMC_IPV4` supply the target. These match Skillet's workstation delivery code.
+Only those four attributes are requested; captured output stays in memory.
+The vault is not modified. CLI attribute selection follows the
+[KeePassXC implementation](https://github.com/keepassxreboot/keepassxc/blob/develop/src/cli/Show.cpp).
+
+Use `--database /path/to/vault.kdbx`, `--key-file /path/to/key`, or
+`--entry group/entry` for other layouts. `--keepassxc-cli /path/to/wrapper`
+can select a host wrapper for a packaged CLI. Arguments and environment
+variables override target fields from the vault; `SCALEWAY_TOKEN_FILE`
+overrides its token. `--manual` skips vault discovery and uses the original
+token prompt. If the default vault does not exist, manual configuration is
+required. A discovered vault that fails to unlock produces an error.
+
 Run this checkout's script on the host as your regular user. It needs Python 3
 and rootless Podman; no Rust build, Skillet, Podman socket service, Cloudflare,
 or host package installation is needed when those commands are already present.
